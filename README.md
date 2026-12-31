@@ -26,17 +26,40 @@
 2. Wake your Apple TV and open Petrova on your Mac. Choose **Find Apple TVs** and allow Local Network access if asked.
 3. Click **Connect** beside your Apple TV. Enter the four-digit PIN on your Mac. If another PIN appears, enter that one too. Petrova saves the pairing on your Mac.
 
+<p align="center"><img src="Docs/Pairing.png" width="470" alt="First launch with the Find Apple TVs button"></p>
+
 If your TV isn’t listed, enter its address from **Settings → Network** on Apple TV. Wi-Fi and Ethernet can be mixed on the same network.
 
-## Time your own scene
+## Schedule a scene for midnight
 
-1. **Open the movie** in your preferred app on the Apple TV box.
-2. **Save a scene.** Pause at your moment and choose **New Scene → Use this time**. Give it a name you’ll remember.
-3. **Pick a wall-clock time.** Open the saved scene, choose **Next midnight** or enter your own time, then click **Schedule Playback**.
+### 1. Save the moment
 
-Petrova calculates when to press Play. If that moment has already passed, it tries to seek to the right point and join the countdown.
+Open the movie on your Apple TV and pause at the moment you want. In Petrova, click **New Scene** and choose **Use this time**. Give the scene a name and click **Save Scene**.
 
-<p align="center"><img src="Docs/Preview.png" width="470" alt="The Petrova Line in Project Hail Mary and The Trinity Test in Oppenheimer"></p>
+<p align="center"><img src="Docs/SceneEditor.png" width="470" alt="New Scene captures The Petrova Line at 01:31:26.541 in Project Hail Mary"></p>
+
+### 2. Pick a scene
+
+In **My Scenes**, click **Schedule** beside the scene you saved.
+
+<p align="center"><img src="Docs/Preview.png" width="470" alt="The Petrova Line and The Trinity Test each have a Schedule button"></p>
+
+### 3. Choose when it happens
+
+Click **Next midnight** or enter a date and time. Leave the movie open on Apple TV, then click **Schedule Playback**.
+
+In this example, The Petrova Line is **1 hour, 31 minutes and 26.541 seconds** into the movie. To reach it at midnight, Petrova plans to start playback at **10:28:33.459 PM** the night before.
+
+<p align="center"><img src="Docs/Schedule.png" width="470" alt="Scheduling The Petrova Line for January 1 at midnight, with playback starting December 31 at 22:28:33.459"></p>
+
+### 4. Follow the countdown
+
+| Before playback | During playback |
+| :---: | :---: |
+| [![Playback starts in, with the planned Play time below](Docs/Countdown.png)](Docs/Countdown.png) | [![Scene in, with an example offset of 12 milliseconds behind](Docs/Monitor.png)](Docs/Monitor.png) |
+| Time until Petrova presses Play | Time until your scene, with the estimated playback offset |
+
+If the planned start time has already passed, Petrova tries to seek to the right point in the movie. The countdown screenshots show example readings.
 
 > **Try a rehearsal first.** Use **Next minute** with the same movie edition and streaming app. Keep your Mac awake and connected. Ads, buffering, and display processing can change when the picture appears.
 
