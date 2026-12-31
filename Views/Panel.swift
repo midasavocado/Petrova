@@ -40,7 +40,8 @@ struct Panel: View {
             d.home()
           } label: {
             Label(
-              d.editorLocked && d.busy != "test" ? "Cancel" : "My Scenes",
+              d.editorLocked && d.busy != "test"
+                ? "Cancel" : (page == .setup && d.needsSetup ? "Set up later" : "My Scenes"),
               systemImage: "chevron.left"
             )
             .contentShape(Rectangle())

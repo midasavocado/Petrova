@@ -417,7 +417,9 @@ struct Event: Decodable {
     }
     host = prefs.host
     connected = !host.isEmpty
+    if needsSetup { open(.setup) }
   }
+  var needsSetup: Bool { prefs.host.isEmpty && prefs.cues.isEmpty }
   @discardableResult func save() -> Bool {
     if preview { return true }
     do {

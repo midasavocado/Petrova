@@ -63,6 +63,15 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
         self.tv.remote_control.set_position.assert_not_called()
         self.tv.remote_control.pause.assert_not_called()
 
+    async def test_pair_both_services_before_saving(self):
+        self.q.update(mode="connect", identifier="tv")
+        await remote.run(self.q)
+        clock, control = remote.connect.await_args_list
+        self.assertEqual(clock.args, (self.q["host"], remote.Protocol.AirPlay, "tv"))
+        self.assertFalse(clock.kwargs["announce"])
+        self.assertEqual(control.kwargs, {"expected": "tv"})
+        self.assertEqual(self.tv.close.call_count, 2)
+
     async def test_other_movie(self):
         self.player.title = "Different movie"
         with self.assertRaisesRegex(ValueError, "Navigate to “Example”"):

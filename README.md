@@ -1,18 +1,18 @@
 <div align="center">
   <img src="Docs/Icon.png" width="92" alt="">
   <h1>Petrova</h1>
-  <p><strong>Pick a movie scene. Choose a time. Let your Apple TV count you in.</strong></p>
+  <p><strong>Choose when a movie scene should happen on your Apple TV.</strong></p>
   <p>
-    <a href="https://github.com/midasavocado/Petrova/releases/latest"><strong>Download for Mac</strong></a>
+    <a href="https://github.com/midasavocado/Petrova/releases/latest/download/Petrova.dmg"><strong>Download for Mac (.dmg)</strong></a>
     &nbsp; · &nbsp; <a href="Docs/Guide.md">User guide</a>
     &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a>
     &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
   </p>
 </div>
 
-## Watch the clock hit 8:00
+**Requires a Mac and a separate Apple TV HD or Apple TV 4K box.** The Apple TV app on a smart TV, a streaming stick, or a Mac alone cannot receive scheduled playback.
 
-The screen goes black at 7:59:59. When the clock turns eight, the room lights up pink. This is the *Project Hail Mary* timing test that inspired Petrova.
+## The Petrova Line at 8:00 PM
 
 <div align="center">
   <a href="Docs/Demo.mp4"><img src="Docs/Demo.gif" width="252" alt="A TV scene changes to pink as the Mac clock reaches 8 PM"></a>
@@ -20,17 +20,23 @@ The screen goes black at 7:59:59. When the clock turns eight, the room lights up
   <a href="Docs/Demo.mp4"><strong>Watch the 8-second demo with sound</strong></a>
 </div>
 
+## Install and pair
+
+1. [Download Petrova.dmg](https://github.com/midasavocado/Petrova/releases/latest/download/Petrova.dmg), open it, and drag **Petrova** to **Applications**.
+2. Wake your Apple TV and open Petrova on your Mac. Choose **Find Apple TVs** and allow Local Network access if asked.
+3. Click **Connect** beside your Apple TV. Enter the four-digit PIN on your Mac. If another PIN appears, enter that one too. Petrova saves the pairing on your Mac.
+
+If your TV isn’t listed, enter its address from **Settings → Network** on Apple TV. Wi-Fi and Ethernet can be mixed on the same network.
+
 ## Time your own scene
 
-Petrova runs on your Mac and controls the player on your Apple TV. The movie stays on the TV, in the streaming app you choose.
-
-1. **Pair your Apple TV.** Select it in Petrova and enter the PIN shown on the TV. Ethernet works too.
-2. **Save a scene.** Open the movie, pause at your moment, and choose **New Scene → Use this time**. Give it a name you’ll remember.
+1. **Open the movie** in your preferred app on the Apple TV box.
+2. **Save a scene.** Pause at your moment and choose **New Scene → Use this time**. Give it a name you’ll remember.
 3. **Pick a wall-clock time.** Open the saved scene, choose **Next midnight** or enter your own time, then click **Schedule Playback**.
 
 Petrova calculates when to press Play. If that moment has already passed, it tries to seek to the right point and join the countdown.
 
-<p align="center"><img src="Docs/Preview.png" width="470" alt="Petrova’s My Scenes window with two saved scenes"></p>
+<p align="center"><img src="Docs/Preview.png" width="470" alt="The Petrova Line in Project Hail Mary and The Trinity Test in Oppenheimer"></p>
 
 > **Try a rehearsal first.** Use **Next minute** with the same movie edition and streaming app. Keep your Mac awake and connected. Ads, buffering, and display processing can change when the picture appears.
 
@@ -46,11 +52,20 @@ Petrova calculates when to press Play. If that moment has already passed, it tri
 
 The reported offset comes from the player clock. It cannot measure the instant a frame lights up your screen. [Read about timing and streaming app limitations](Docs/Guide.md#streaming-apps-and-timing-precision).
 
-## Install
+## Compatibility
 
-[Download the latest release](https://github.com/midasavocado/Petrova/releases/latest), unzip it, and move **Petrova.app** to Applications. The v1.0.9 build targets Apple silicon and macOS 14 or later. Python is bundled.
+| Component | What works |
+| --- | --- |
+| Mac | The download is built for Apple silicon with a macOS 14 minimum deployment target. Python is bundled. Intel Macs have no prebuilt release. |
+| Playback | An Apple TV HD or 4K running tvOS with remote control and playback metadata available. The Mac TV app can help capture a timestamp, but scheduled playback requires the box. |
+| Apple TV app and YouTube | Fractional seeks worked in testing. Timing depends on the player clock. |
+| HBO Max | Some titles report only whole seconds. Petrova adjusts the saved time separately when frame steps cannot be verified. |
+| Prime Video | Ads can appear without any change in the reported movie clock. Use an ad-free stream. |
+| Other apps, including Netflix | Untested. The app must expose the title, position, and playback controls to tvOS. |
 
-This build is ad-hoc signed and has no Apple notarization. macOS may block it on first launch. You can also build locally using the steps below.
+These observations come from individual playback sessions. Support can vary by title, app version, and device.
+
+The DMG contains an ad-hoc signed app without Apple notarization. macOS may block it on first launch. You can also build locally.
 
 ## Build from source
 

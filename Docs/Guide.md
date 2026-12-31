@@ -2,6 +2,12 @@
 
 [Back to Petrova](../README.md)
 
+## First launch
+
+Open the disk image, drag Petrova into Applications, and launch it from there. You need an Apple silicon Mac for this download and a separate Apple TV HD or 4K box on your network. The Apple TV app on its own cannot receive playback commands.
+
+Choose **Find Apple TVs** and allow local network access. Select **Connect** beside your box. Follow the PIN prompts on your Mac. The TV may show separate PINs for reading the movie clock and controlling playback. If discovery misses your TV, use its IP address from **Settings → Network**. Choose **Set up later** to create scenes manually.
+
 ## My Scenes
 
 My Scenes puts pinned scenes first. Open the three-dot menu beside Schedule and choose **Pin scene** or **Unpin scene**. Each group lists scenes in the order you last opened them for scheduling or editing, newest first.

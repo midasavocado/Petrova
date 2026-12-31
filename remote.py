@@ -109,7 +109,13 @@ def connected_power(atv):
 
 
 async def connect(
-    host, proto=Protocol.Companion, expected=None, *, allow_pair=True, automatic=False
+    host,
+    proto=Protocol.Companion,
+    expected=None,
+    *,
+    allow_pair=True,
+    automatic=False,
+    announce=True,
 ):
     loop = asyncio.get_running_loop()
     db = FileStorage(str(root / "devices.json"), loop)
@@ -161,13 +167,14 @@ async def connect(
         finally:
             await p.close()
     atv = await pyatv.connect(tv, loop, protocol=proto, storage=db)
-    emit(
-        "connected",
-        name=tv.name,
-        host=host,
-        identifier=identity(tv),
-        power=connected_power(atv) if proto == Protocol.Companion else None,
-    )
+    if announce:
+        emit(
+            "connected",
+            name=tv.name,
+            host=host,
+            identifier=identity(tv),
+            power=connected_power(atv) if proto == Protocol.Companion else None,
+        )
     return atv
 
 
@@ -1365,6 +1372,12 @@ async def run(q):
             y = await prepare(q, True)
             when = q["start"] + y
             emit("plan", position=y, when=when)
+    if mode == "connect":
+        # Pair the playback clock before saving the control connection.
+        clock_tv = await connect(
+            host, Protocol.AirPlay, q.get("identifier"), announce=False
+        )
+        clock_tv.close()
     tv = await connect(host, expected=q.get("identifier"))
     try:
         if mode == "connect":
@@ -1431,6 +1444,8 @@ async def main():
         loop.add_reader(sys.stdin.fileno(), command)
     try:
         timeout = None if q["mode"] in ("auto", "watch") else 130
+        if q["mode"] == "connect":
+            timeout = 230
         if q["mode"] == "arm":
             timeout = max(
                 timeout, q.get("start", 0) - time.time() + q.get("cue", 0) + 130

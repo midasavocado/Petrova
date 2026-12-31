@@ -3,10 +3,12 @@ import Foundation
 @main struct LibraryTests {
   @MainActor static func main() async throws {
     let library = Desk(preview: true)
+    precondition(library.needsSetup)
     let a = Cue(title: "A")
     let b = Cue(title: "B")
     let c = Cue(title: "C")
     library.prefs.cues = [a, b, c]
+    precondition(!library.needsSetup)
     library.show(b)
     precondition(library.prefs.orderedScenes.map(\.title) == ["B", "A", "C"])
     library.togglePin(a)

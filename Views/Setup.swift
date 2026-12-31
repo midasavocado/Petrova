@@ -5,7 +5,20 @@ struct Setup: View {
   let page: Sheet
   var body: some View {
     if page == .setup {
-      Text("Choose Apple TV").font(.title.bold())
+      if d.needsSetup {
+        VStack(alignment: .leading, spacing: 8) {
+          Label("Connect your Apple TV", systemImage: "appletv.fill").font(.title.bold())
+          Text(
+            "Petrova uses this Mac to start a movie on an Apple TV HD or 4K box. The Apple TV app on a smart TV alone won’t work."
+          )
+          Text(
+            "Wake your Apple TV and connect both devices to the same network. Allow Local Network access when asked."
+          )
+          .foregroundStyle(.secondary)
+        }.fixedSize(horizontal: false, vertical: true)
+      } else {
+        Text("Choose Apple TV").font(.title.bold())
+      }
       let rows = d.choices
       if !rows.isEmpty {
         ScrollView {
@@ -24,20 +37,26 @@ struct Setup: View {
       }
       if d.locked {
         Text(d.busy == "scan" ? "Checking for Apple TVs…" : "Connecting…")
+        if d.busy == "connect" {
+          Text("Enter the PIN shown on your TV. You may see a second PIN for playback controls.")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
       } else {
         Button(d.searched ? "Search again" : "Find Apple TVs") { d.run("scan") }.buttonStyle(
           MainButton())
-        Divider()
-        VStack(alignment: .leading, spacing: 8) {
-          Text(d.searched && d.found.isEmpty ? "Try a direct connection" : "Connect directly")
-            .font(.headline)
-          HStack {
-            TextField("IP address or hostname", text: $d.host).textFieldStyle(.roundedBorder)
-              .onSubmit { connectManually() }
-            Button("Connect") { connectManually() }
-          }.controlSize(.large)
-          Text("On Apple TV, find the IP address in Settings → Network.").font(.callout)
-            .foregroundStyle(.secondary)
+        if d.searched || !d.needsSetup {
+          Divider()
+          VStack(alignment: .leading, spacing: 8) {
+            Text(d.searched && d.found.isEmpty ? "Try a direct connection" : "Connect directly")
+              .font(.headline)
+            HStack {
+              TextField("IP address or hostname", text: $d.host).textFieldStyle(.roundedBorder)
+                .onSubmit { connectManually() }
+              Button("Connect") { connectManually() }
+            }.controlSize(.large)
+            Text("On Apple TV, find the IP address in Settings → Network.").font(.callout)
+              .foregroundStyle(.secondary)
+          }
         }
       }
     } else {
