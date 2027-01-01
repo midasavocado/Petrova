@@ -12,15 +12,18 @@ struct SceneCountdown: View {
 }
 
 enum FixAdvice: String, Identifiable {
-  case unavailable = "Unavailable"
-  case avoid = "Not recommended"
-  case recommended = "Recommended"
-  case strong = "Highly recommended"
+  case unavailable, avoid, recommended, strong
   var id: String { rawValue }
+  var label: String {
+    switch self {
+    case .strong, .recommended: return "Recommended"
+    case .avoid: return "Not recommended"
+    case .unavailable: return "Unavailable"
+    }
+  }
   var color: Color {
     switch self {
-    case .strong: return .orange
-    case .recommended: return .green
+    case .strong, .recommended: return .green
     case .avoid: return .yellow
     case .unavailable: return .secondary
     }
@@ -53,18 +56,14 @@ struct TimingAdvice: View {
                 .font(.callout).monospacedDigit().foregroundStyle(.secondary)
             }
           }
-          if d.projected {
-            Text(d.timingStatus).font(.callout).foregroundStyle(.secondary)
-          } else if level != .unavailable {
+          if level != .unavailable {
             HStack(spacing: 12) {
               Button("Attempt fix") { d.fixPrompt = level }.controlSize(.large)
               Label {
-                Text(level.rawValue)
+                Text(level.label)
               } icon: {
-                Image(
-                  systemName: level == .strong ? "exclamationmark.triangle.fill" : "circle.fill"
-                )
-                .foregroundStyle(level.color).font(.caption)
+                Image(systemName: "circle.fill")
+                  .foregroundStyle(level.color).font(.caption)
               }.font(.callout.weight(.medium))
             }
           }
@@ -83,15 +82,15 @@ struct TimingAdvice: View {
     }
     .alert(item: $d.fixPrompt) { level in
       Alert(
-        title: Text(level.rawValue),
+        title: Text(level.label),
         message: Text(
           level == .avoid
-            ? "The difference is small or still changing. A skip could make it worse."
-            : "The movie will keep playing. You may see a brief jump."),
+            ? "The movie will pause briefly and restart on schedule. A small offset could get worse."
+            : "The movie will pause briefly and restart on schedule."),
         primaryButton: .default(Text(level == .avoid ? "Try anyway" : "Attempt fix")) {
           d.correctTiming(confirmed: level)
         },
-        secondaryButton: .cancel(Text("Keep playing")))
+        secondaryButton: .cancel(Text("Cancel")))
     }
   }
 }

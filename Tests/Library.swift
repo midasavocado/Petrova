@@ -39,6 +39,20 @@ import Foundation
     device.saveTiming()
     precondition(
       device.prefs.measuredLead == 65 && device.prefs.calibrations?["test"]?.hits(10) == 2)
+    device.show(a)
+    device.busy = "calibrate"
+    device.prefs.manualLeadDevices = ["test"]
+    var report = Event(
+      event: "calibration", recommended: 30, samples: Array(repeating: 30, count: 6),
+      checks: [0, 1, 2, 3], beginningSamples: Array(repeating: 120, count: 6))
+    device.handle(report, "calibrate")
+    precondition(device.failed && device.prefs.measuredLead == 65 && !device.prefs.learnsLead)
+    device.failed = false
+    report.beginningChecks = [2, -4, 7, 1]
+    device.handle(report, "calibrate")
+    device.handle(Event(event: "done"), "calibrate")
+    precondition(device.prefs.effectiveLead == "30.00" && device.prefs.beginningLead == "120.00")
+    precondition(device.prefs.calibrations?["test"]?.beginningChecks == report.beginningChecks)
     device.prefs.host = "other"
     precondition(device.prefs.measuredLead == nil)
     device.busy = "arm"
@@ -53,6 +67,22 @@ import Foundation
     device.handle(Event(event: "drift", phase: "Playing", offset: 0, coarse: true), "arm")
     precondition(device.coarseTiming && !device.canAttempt(at: Date()))
     precondition(SceneRun.secondsEstimate(-2000) == "~2 s behind")
+    let cold = Desk(preview: true)
+    cold.prefs.host = "test"
+    cold.prefs.startupDelays = ["test": [45, 50, 55]]
+    cold.show(Cue(title: "Film", seconds: 30))
+    cold.busy = "arm"
+    cold.beginHistory()
+    cold.handle(Event(event: "played", position: 0), "arm")
+    cold.handle(
+      Event(event: "drift", phase: "Playing", offset: -90, projected: true, startupMS: 140.25),
+      "arm")
+    precondition(cold.prefs.beginningDelays?["test"] == [140.25])
+    precondition(cold.prefs.startupDelays?["test"] == [45, 50, 55])
+    cold.handle(
+      Event(event: "drift", phase: "Playing", offset: 4, projected: true, restartMS: 49.5), "arm")
+    precondition(cold.prefs.startupDelays?["test"] == [45, 50, 55, 49.5])
+    precondition(cold.prefs.beginningDelays?["test"] == [140.25])
     let risk = Desk(preview: true)
     risk.show(Cue(title: "Film", seconds: 100))
     risk.busy = "arm"
@@ -260,7 +290,15 @@ import Foundation
     d.driftAt = d.goal.addingTimeInterval(-20)
     precondition(!d.canCorrect(at: d.driftAt!))
     d.handle(Event(event: "drift", offset: 400, correctable: true, projected: true), "arm")
-    precondition(!d.canCorrect(at: Date()))
+    precondition(d.canCorrect(at: Date()))
+    precondition(d.advice(at: Date()).label == "Recommended" && d.canAttempt(at: Date()))
+    d.handle(Event(event: "drift", offset: 3, correctable: false, projected: true), "arm")
+    precondition(d.advice(at: Date()).label == "Not recommended" && d.canAttempt(at: Date()))
+    d.handle(Event(event: "drift", offset: -140, correctable: true, projected: true), "arm")
+    d.correctTiming(confirmed: .recommended)
+    precondition(d.correcting)
+    precondition(channel.fileHandleForReading.availableData == Data("correct-estimate\n".utf8))
+    d.handle(Event(event: "corrected"), "arm")
     d.handle(Event(event: "arrival", offset: -62, projected: false), "arm")
     let history = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(d.prefs))
       .history!

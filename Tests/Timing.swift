@@ -32,7 +32,11 @@ import Foundation
     prefs.lead = "5"
     prefs.startupDelays = ["example": delays]
     precondition(prefs.effectiveLead == "67.50")
+    precondition(prefs.beginningLead == "67.50")
+    prefs.beginningDelays = ["example": [160, 170, 180]]
+    precondition(prefs.beginningLead == "170.00" && prefs.effectiveLead == "67.50")
     prefs.manualLeadDevices = ["example"]
+    precondition(prefs.beginningLead == "5")
     precondition(prefs.effectiveLead == "5")
     prefs.host = "other"
     precondition(prefs.effectiveLead == "5")

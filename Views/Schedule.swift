@@ -12,6 +12,21 @@ struct SchedulePage: View {
       if d.prefs.host.isEmpty {
         Notice(d: d)
         Button("Connect Apple TV") { d.open(.setup) }.buttonStyle(MainButton())
+      } else if d.busy == "calibrate" {
+        let returning = d.stoppingCalibration || d.completed >= 20
+        VStack(alignment: .leading, spacing: 14) {
+          Text(returning ? "Returning to your spot…" : "Calibrating \(d.prefs.name)").font(
+            .headline)
+          ProgressView(value: Double(d.completed), total: 20)
+          if !returning {
+            HStack {
+              Text(d.completed < 12 ? "Measuring" : "Checking accuracy")
+              Spacer()
+              Text("\(d.completed) of 20").monospacedDigit()
+            }.foregroundStyle(.secondary)
+            Button("Cancel calibration") { d.cancel() }
+          }
+        }
       } else {
         VStack(alignment: .leading, spacing: 12) {
           HStack {
@@ -63,12 +78,25 @@ struct SchedulePage: View {
           let seek = d.start <= tick.date
           let invalid = d.wallSeconds == nil || d.goal <= tick.date
           VStack(alignment: .leading, spacing: 12) {
-            Label(d.prefs.name, systemImage: "appletv.fill").font(.headline)
+            HStack {
+              Label(d.prefs.name, systemImage: "appletv.fill").font(.headline)
+              Spacer()
+              Button("Calibrate…") { d.confirmCalibration = true }
+                .alert("Calibrate \(d.prefs.name)?", isPresented: $d.confirmCalibration) {
+                  Button("Calibrate") { d.run("calibrate") }
+                  Button("Cancel", role: .cancel) {}
+                } message: {
+                  Text(
+                    "Pause “\(c.title)” with more than a minute left. Petrova will test 10 starts and 10 resumes, return to your spot, then save automatic timing for this Apple TV. Allow about two minutes."
+                  )
+                }
+            }
+            if !d.info.isEmpty {
+              Notice(d: d)
+            }
             if invalid {
               Text("Choose a future time.").foregroundStyle(.secondary)
-            } else if !d.info.isEmpty {
-              Notice(d: d)
-            } else {
+            } else if d.info.isEmpty {
               Text("Open “\(c.title)” on Apple TV.")
                 .fixedSize(horizontal: false, vertical: true)
               if !seek {

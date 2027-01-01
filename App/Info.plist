@@ -13,9 +13,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.10</string>
+	<string>1.0.13</string>
 	<key>CFBundleVersion</key>
-	<string>38</string>
+	<string>41</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Read the current movie and its playback time from the TV app.</string>
 	<key>NSBonjourServices</key>

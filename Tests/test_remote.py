@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -106,12 +107,77 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
         ):
             await remote.run(self.q)
             wait.assert_awaited_once_with(self.q["start"])
-            track.assert_awaited_once_with(self.q)
+            track.assert_awaited_once_with(self.q, self.tv)
             self.tv.remote_control.play.assert_awaited_once()
+
+    async def test_control_handshake_timeout_retries_before_play(self):
+        error = remote.ProtocolError("Command _systemInfo failed")
+        error.__cause__ = TimeoutError()
+        remote.connect.side_effect = [self.tv, error, self.tv]
+        with (
+            patch.object(remote, "wait_for_time", AsyncMock()),
+            patch.object(remote, "track_playback", AsyncMock()),
+        ):
+            await remote.run(self.q)
+        self.assertEqual(remote.connect.await_count, 3)
+        self.assertFalse(remote.connect.await_args.kwargs["allow_pair"])
+        self.tv.remote_control.play.assert_awaited_once()
+
+    async def test_play_timeout_never_reissues_play(self):
+        self.tv.remote_control.play.side_effect = TimeoutError()
+        with (
+            patch.object(remote, "wait_for_time", AsyncMock()),
+            self.assertRaises(TimeoutError),
+        ):
+            await remote.run(self.q)
+        self.tv.remote_control.play.assert_awaited_once()
+
+    async def test_final_preflight_retimes_half_second_pause_change(self):
+        self.q.update(_service="app", start=1000)
+        self.tv.metadata.app.identifier = "app"
+        self.elapsed.side_effect = {"elapsedTime": 123.875, "playbackRate": 0}.get
+        with patch("remote.time.time", return_value=1123):
+            self.assertEqual(
+                await remote.verify_start(self.tv, self.q, 123.375), (123.875, 1123.875)
+            )
+            self.player.device_state.name = "Playing"
+            with self.assertRaises(remote.MissedWindow):
+                await remote.verify_start(self.tv, self.q, 123.375)
+            self.tv.metadata.app.identifier = "another"
+            with self.assertRaisesRegex(ValueError, "Streaming app"):
+                await remote.verify_start(self.tv, self.q, 123.375)
+        self.tv.remote_control.play.assert_not_called()
 
     async def test_deadline(self):
         with self.assertRaises(ValueError):
             await remote.wait_for_time(time.time() - 10)
+
+    async def test_timer_rechecks_wall_clock_after_a_backward_step(self):
+        with (
+            patch(
+                "remote.time.time",
+                side_effect=[99.9995, 99.998, 99.997, 99.999, 100.0, 100.0, 100.0],
+            ),
+            patch("remote.time.monotonic", side_effect=[1, 1.01, 2, 2.01]),
+        ):
+            await remote.wait_for_time(100)
+
+    async def test_missed_dispatch_replans_before_sending_once(self):
+        self.q.update(start=1001)
+        with (
+            patch("remote.time.time", return_value=1000),
+            patch.object(remote, "prepare", AsyncMock(side_effect=[0, 8])) as cue,
+            patch.object(
+                remote,
+                "wait_for_time",
+                AsyncMock(side_effect=[remote.MissedWindow(), None]),
+            ),
+            patch.object(remote, "track_playback", AsyncMock()),
+        ):
+            await remote.run(self.q)
+        self.assertEqual(cue.await_count, 2)
+        self.assertEqual(self.q["_playPosition"], 8)
+        self.tv.remote_control.play.assert_awaited_once()
 
     async def test_rehearsal(self):
         self.q.update(mode="demo")
@@ -639,6 +705,202 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
         self.tv.remote_control.pause.assert_not_called()
         self.tv.remote_control.play.assert_not_called()
 
+    def test_startup_delay_requires_a_new_fractional_anchor(self):
+        now = 1800000000
+        self.q.update(_playSent=now, _playPosition=40.25)
+        fields = {"elapsedTime": 40.75, "elapsedTimeTimestamp": now - 978307200 + 0.562}
+        self.assertAlmostEqual(
+            remote.startup_delay(self.q, fields.get, now + 1), 0.062, places=5
+        )
+        self.assertIsNone(remote.startup_delay(self.q, fields.get, now + 15))
+        fields["elapsedTime"] = 40.25
+        self.assertIsNone(remote.startup_delay(self.q, fields.get, now + 1))
+
+    async def test_manual_fix_uses_actual_landing_and_lead(self):
+        now = 1800000000
+        self.q.update(goal=now + 60, start=now - 440.142, resumeLead=0.062)
+        self.player.device_state.name = "Playing"
+        fields = {
+            "elapsedTime": 439.86,
+            "playbackRate": 0,
+            "elapsedTimeTimestamp": now - 978307200,
+        }
+        self.elapsed.side_effect = fields.get
+
+        async def pause():
+            self.player.device_state.name = "Paused"
+            fields["elapsedTimeTimestamp"] += 0.3
+            fields["elapsedTime"] += 0.025
+
+        async def seek(position):
+            self.assertEqual(self.player.device_state.name, "Playing")
+            fields["elapsedTime"] = position + 0.125
+            fields["elapsedTimeTimestamp"] += 0.5
+
+        self.tv.remote_control.pause.side_effect = pause
+        self.tv.remote_control.set_position.side_effect = seek
+        with (
+            patch("remote.time.time", return_value=now),
+            patch.object(remote, "wait_for_time", AsyncMock()) as wait,
+        ):
+            await remote.timed_fix(self.tv, self.q)
+        self.tv.remote_control.set_position.assert_awaited_once_with(444)
+        self.tv.remote_control.play.assert_awaited_once()
+        self.assertAlmostEqual(wait.await_args.args[0], now + 4.15 - 0.062, places=5)
+
+    async def test_rejects_a_pause_reusing_the_playing_anchor(self):
+        self.player.device_state.name = "Playing"
+        fields = {
+            "elapsedTime": 440.125,
+            "elapsedTimeTimestamp": 1234,
+            "playbackRate": 0,
+        }
+        self.elapsed.side_effect = fields.get
+
+        async def seek(position):
+            fields.update(elapsedTime=position + 0.38, elapsedTimeTimestamp=1235)
+
+        async def pause():
+            self.player.device_state.name = "Paused"
+
+        self.tv.remote_control.set_position.side_effect = seek
+        self.tv.remote_control.pause.side_effect = pause
+        self.assertIsNone(await remote.settled_pause(self.tv, self.q, 444))
+        self.tv.remote_control.play.assert_not_called()
+
+    async def test_manual_fix_holds_if_already_ahead(self):
+        now = 1800000000
+        self.q.update(goal=now + 60, start=now - 440.062)
+        self.player.device_state.name = "Playing"
+        self.elapsed.side_effect = {
+            "elapsedTime": 442.1,
+            "playbackRate": 0,
+            "elapsedTimeTimestamp": now - 978307200,
+        }.get
+
+        async def pause():
+            self.player.device_state.name = "Paused"
+
+        self.tv.remote_control.pause.side_effect = pause
+        with (
+            patch("remote.time.time", return_value=now),
+            patch.object(remote, "wait_for_time", AsyncMock()) as wait,
+        ):
+            await remote.timed_fix(self.tv, self.q)
+        self.tv.remote_control.set_position.assert_not_called()
+        self.tv.remote_control.play.assert_awaited_once()
+        self.assertAlmostEqual(wait.await_args.args[0], now + 2.1 - 0.062, places=5)
+
+    async def test_manual_fix_does_not_restart_a_replaced_movie(self):
+        now = 1800000000
+        self.q.update(goal=now + 60, start=now - 440.062)
+        self.player.device_state.name = "Playing"
+        self.elapsed.side_effect = {
+            "elapsedTime": 442.1,
+            "playbackRate": 0,
+            "elapsedTimeTimestamp": now - 978307200,
+        }.get
+
+        async def pause():
+            self.player.device_state.name = "Paused"
+
+        async def change_movie(_):
+            self.player.title = "A different movie"
+
+        self.tv.remote_control.pause.side_effect = pause
+        with (
+            patch("remote.time.time", return_value=now),
+            patch.object(remote, "wait_for_time", side_effect=change_movie),
+        ):
+            with self.assertRaisesRegex(ValueError, "Navigate"):
+                await remote.timed_fix(self.tv, self.q)
+        self.tv.remote_control.play.assert_not_called()
+
+    async def test_monitor_accepts_one_fresh_start_from_zero_rate(self):
+        now = 1800000000
+        self.q.update(goal=now + 60, _playSent=now, _playPosition=440, learnStart=True)
+        self.player.device_state.name = "Playing"
+        self.elapsed.side_effect = {
+            "elapsedTime": 440.5,
+            "elapsedTimeTimestamp": now - 978307200 + 0.562,
+            "playbackRate": 0,
+        }.get
+        with patch("remote.time") as timer:
+            timer.time.return_value = now + 1
+
+            async def step(_):
+                timer.time.return_value += 10
+
+            remote.asyncio.sleep.side_effect = step
+            await remote.track_playback(self.q, self.tv)
+        self.assertNotIn("_liveLead", self.q)
+        self.assertAlmostEqual(self.q["_sessionStarts"][0], 62, places=3)
+        starts = [
+            c.kwargs["startupMS"]
+            for c in remote.emit.call_args_list
+            if "startupMS" in c.kwargs
+        ]
+        self.assertEqual(len(starts), 1)
+        self.assertAlmostEqual(starts[0], 62, places=3)
+        self.tv.remote_control.play.assert_not_called()
+        self.tv.remote_control.set_position.assert_not_called()
+        remote.connect.assert_not_called()
+        self.tv.close.assert_not_called()
+
+    async def test_restart_uses_recent_median_and_records_once(self):
+        now = 1800000000
+        self.q.update(
+            goal=now + 60,
+            _playSent=now,
+            _playPosition=440,
+            learnStart=True,
+            _restart=True,
+            recentStarts=[48, 52, 49, 51, 200, 50, 47],
+        )
+        self.player.device_state.name = "Playing"
+        self.elapsed.side_effect = {
+            "elapsedTime": 440.5,
+            "elapsedTimeTimestamp": now - 978307200 + 0.562,
+            "playbackRate": 0,
+        }.get
+        with patch("remote.time") as timer:
+            timer.time.return_value = now + 1
+
+            async def step(_):
+                timer.time.return_value += 10
+
+            remote.asyncio.sleep.side_effect = step
+            await remote.track_playback(self.q, self.tv)
+        self.assertAlmostEqual(self.q["_liveLead"], 0.051)
+        self.assertEqual(len(self.q["_sessionStarts"]), 7)
+        measurements = [
+            c.kwargs["restartMS"]
+            for c in remote.emit.call_args_list
+            if "restartMS" in c.kwargs
+        ]
+        self.assertEqual(len(measurements), 1)
+        self.assertAlmostEqual(measurements[0], 62, places=3)
+        self.assertFalse(
+            any("startupMS" in c.kwargs for c in remote.emit.call_args_list)
+        )
+
+    async def test_manual_fix_skips_paused_changed_and_late_players(self):
+        now = time.time()
+        self.q.update(goal=now + 60, start=now - 440)
+        for phase, title, remaining in [
+            ("Paused", "Example", 60),
+            ("Playing", "Another", 60),
+            ("Playing", "Example", 20),
+        ]:
+            self.player.device_state.name = phase
+            self.player.title = title
+            self.q["goal"] = now + remaining
+            self.q["start"] = self.q["goal"] - 500
+            with self.assertRaises(ValueError):
+                await remote.timed_fix(self.tv, self.q)
+        self.tv.remote_control.pause.assert_not_called()
+        self.tv.remote_control.play.assert_not_called()
+
     async def test_live_correction_skips_paused_stale_or_late(self):
         now = 1800000000
         self.q.update(goal=now + 60)
@@ -690,6 +952,33 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
         self.tv.remote_control.play.assert_not_called()
 
     async def test_calibration_separates_verification_and_restores(self):
+        await self.run_calibration(False)
+
+    async def test_calibration_both_leads(self):
+        await self.run_calibration(True)
+
+    async def test_calibration_checks_movie_before_rewind(self):
+        with self.assertRaisesRegex(ValueError, "Another movie"):
+            await remote.calibrate(self.tv, {"full": True, "title": "Other"})
+        self.tv.remote_control.set_position.assert_not_called()
+
+    async def test_cancel_during_rewind_restores_without_saving(self):
+        with patch.object(
+            remote,
+            "go_to_scene",
+            AsyncMock(side_effect=[asyncio.CancelledError(), 10.125]),
+        ) as seek:
+            self.elapsed.side_effect = {"elapsedTime": 10.125, "playbackRate": 0}.get
+            with self.assertRaises(asyncio.CancelledError):
+                await remote.calibrate(self.tv, {"full": True, "title": "Example"})
+            seek.assert_awaited_with(self.tv, "Example", 10.125, 7200)
+            self.assertFalse(
+                any(
+                    call.args[0] == "calibration" for call in remote.emit.call_args_list
+                )
+            )
+
+    async def run_calibration(self, full):
         now = 1800000000
         self.elapsed.side_effect = {
             "elapsedTime": 10.125,
@@ -712,14 +1001,25 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
             async def schedule(t):
                 timer.time.return_value = t
 
+            async def seek(tv, title, target, length, **kwargs):
+                self.elapsed.side_effect = {
+                    "elapsedTime": target,
+                    "playbackRate": 0,
+                }.get
+                return target
+
+            restore.side_effect = seek
+
             async def play():
+                start = self.elapsed("elapsedTime")
                 self.player.device_state.name = "Playing"
                 self.elapsed.side_effect = {
-                    "elapsedTime": 10.125,
+                    "elapsedTime": start + 0.5,
                     "elapsedTimeTimestamp": timer.time.return_value
                     - 978307200
-                    + next(samples) / 1000,
-                    "playbackRate": 1,
+                    + 0.5
+                    + (150 if start == 0 else next(samples)) / 1000,
+                    "playbackRate": self.tv.remote_control.play.await_count % 2,
                 }.get
 
             async def pause():
@@ -733,9 +1033,13 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
             remote.asyncio.sleep.side_effect = tick
             self.tv.remote_control.play.side_effect = play
             self.tv.remote_control.pause.side_effect = pause
-            await remote.calibrate(self.tv)
-            restore.assert_awaited_once_with(self.tv, "Example", 10.125, 7200)
+            await remote.calibrate(self.tv, {"full": full, "title": "Example"})
+            self.assertEqual(restore.await_count, 11 if full else 1)
+            restore.assert_awaited_with(self.tv, "Example", 10.125, 7200)
         result = remote.emit.call_args.kwargs
+        if full:
+            self.assertEqual([round(v) for v in result["beginningSamples"]], [150] * 6)
+            self.assertEqual([round(v) for v in result["beginningChecks"]], [0] * 4)
         self.assertEqual(result["recommended"], 65)
         self.assertEqual(len(result["samples"]), 6)
         self.assertEqual([round(x) for x in result["checks"]], [0, -5, -10, -35])
@@ -922,7 +1226,31 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
         self.tv.remote_control.play.assert_not_called()
         self.tv.remote_control.set_position.assert_not_called()
 
-    async def test_playing_with_zero_rate_is_display_only(self):
+    async def test_estimate_requires_explicit_request_in_monitor(self):
+        now = 1800000000
+        self.q.update(goal=now + 60, _correct="estimate")
+        self.player.device_state.name = "Playing"
+        self.elapsed.side_effect = {
+            "elapsedTime": 439.86,
+            "elapsedTimeTimestamp": now - 978307200,
+            "playbackRate": 0,
+        }.get
+        with (
+            patch("remote.time") as timer,
+            patch.object(remote, "timed_fix", AsyncMock()) as fix,
+        ):
+            timer.time.return_value = now
+
+            async def step(delay):
+                timer.time.return_value += 66
+
+            remote.asyncio.sleep.side_effect = step
+            await remote.track_playback(self.q)
+            fix.assert_awaited_once_with(self.tv, self.q)
+            remote.emit.assert_any_call("corrected")
+            self.assertNotIn("_correct", self.q)
+
+    async def test_playing_with_zero_rate_does_not_auto_correct(self):
         now = 1800000000
         self.q.update(goal=now + 60, _playSent=now)
         self.player.device_state.name = "Playing"
@@ -953,8 +1281,9 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
             fix.assert_not_awaited()
         events = [e.kwargs for e in remote.emit.call_args_list if e.args[0] == "drift"]
         self.assertEqual([e["offset"] for e in events], [125, 125, 125, 125, 5])
-        self.assertTrue(
-            all(e["projected"] and not e["correctable"] for e in events[:-1])
+        self.assertTrue(all(e["projected"] for e in events[:-1]))
+        self.assertEqual(
+            [e["correctable"] for e in events], [False, False, True, True, False]
         )
         self.assertFalse(events[-1]["projected"])
 

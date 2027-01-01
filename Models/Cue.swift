@@ -37,11 +37,18 @@ struct Preferences: Codable {
   var orderedScenes: [Cue] { cues.filter { $0.pinned == true } + cues.filter { $0.pinned != true } }
   var lead = "0"
   var calibrations: [String: Calibration]?
+  var beginningDelays: [String: [Double]]?
   var startupDelays: [String: [Double]]?
   var manualLeadDevices: Set<String>?
   var timingKey: String { saved.first { $0.host == host }?.identifier ?? host }
   var measuredLead: Double? { PlaybackTiming.lead(startupDelays?[timingKey] ?? []) }
   var learnsLead: Bool { manualLeadDevices?.contains(timingKey) != true }
+  var beginningLead: String {
+    guard learnsLead, let measured = PlaybackTiming.lead(beginningDelays?[timingKey] ?? []) else {
+      return effectiveLead
+    }
+    return ResponseTest.number(measured)
+  }
   var effectiveLead: String {
     if learnsLead, let measuredLead { return ResponseTest.number(measuredLead) }
     return lead

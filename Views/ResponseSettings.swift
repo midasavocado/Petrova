@@ -40,16 +40,27 @@ struct ResponseSettings: View {
           }
           Text("ms")
           Spacer()
-          Button("Calibrate") { d.run("calibrate") }.buttonStyle(.borderedProminent).help(
+          Button("Calibrate resumes") { d.run("calibrate") }.buttonStyle(.borderedProminent).help(
             "Pause a movie with at least a minute left. Runs 10 starts and returns to your position."
           )
+        }
+        if d.learnDraft,
+          let beginning = PlaybackTiming.lead(d.prefs.beginningDelays?[d.prefs.timingKey] ?? [])
+        {
+          Text("Starting at 00:00 · " + ResponseTest.number(beginning) + " ms lead")
+            .font(.callout).foregroundStyle(.secondary).monospacedDigit()
         }
         if d.testResult == nil,
           let result = d.calibration ?? d.prefs.calibrations?[d.prefs.timingKey]
         {
           VStack(alignment: .leading, spacing: 8) {
-            Text("Last calibration · " + ResponseTest.number(result.lead) + " ms lead").font(
+            Text("Resume lead · " + ResponseTest.number(result.lead) + " ms lead").font(
               .headline)
+            if let checks = result.beginningChecks {
+              Text("From 00:00 · \(checks.filter { abs($0) <= 5 }.count) of 4 within ±5 ms")
+                .font(.callout)
+              Text("Resumes").font(.callout.bold())
+            }
             HStack {
               ForEach([5, 10, 20], id: \.self) { ms in
                 VStack {

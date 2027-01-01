@@ -41,5 +41,7 @@ struct Calibration: Codable {
   let samples: [Double]
   let checks: [Double]
   let lead: Double
+  var beginningSamples: [Double]?
+  var beginningChecks: [Double]?
   func hits(_ ms: Int) -> Int { checks.filter { abs($0) <= Double(ms) }.count }
 }

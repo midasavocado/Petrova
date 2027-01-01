@@ -46,6 +46,8 @@ In **My Scenes**, click **Schedule** beside the scene you saved.
 
 ### 3. Choose when it happens
 
+For a timing check, pause the movie and click **Calibrate** beside your Apple TV. Petrova tests starts and resumes separately, returns to your spot and saves both timings for that TV. Allow about two minutes.
+
 Click **Next midnight** or enter a date and time. Leave the movie open on Apple TV, then click **Schedule Playback**.
 
 In this example, The Petrova Line is **1 hour, 31 minutes and 26.541 seconds** into the movie. To reach it at midnight, Petrova plans to start playback at **10:28:33.459 PM** the night before.
@@ -70,7 +72,7 @@ If the planned start time has already passed, Petrova tries to seek to the right
 | Scene library | Pin favorites, edit timestamps, and reuse scenes for another countdown. |
 | Frame controls | Step through a paused movie when supported. If the player rounds to whole seconds, adjust the saved timestamp separately. |
 | Timing monitor | See how far ahead or behind playback is in milliseconds and frames. Petrova labels estimates when the player clock stalls. |
-| Corrections | A confirmed startup error over one frame can trigger one adjustment. You can request another fix while timing is reliable and enough time remains. |
+| Corrections | A confirmed startup error over one frame can trigger one adjustment. Choose **Attempt fix** to briefly pause and restart on schedule, even when timing is estimated. |
 | History | Review previous runs and compare estimated arrival times. |
 
 The reported offset comes from the player clock. It cannot measure the instant a frame lights up your screen. [Read about timing and streaming app limitations](Docs/Guide.md#streaming-apps-and-timing-precision).

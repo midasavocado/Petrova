@@ -33,6 +33,10 @@ struct Event: Decodable {
   var checks: [Double]?
   var coarse: Bool?
   var service: String?
+  var startupMS: Double?
+  var restartMS: Double?
+  var beginningSamples: [Double]?
+  var beginningChecks: [Double]?
 }
 @MainActor final class Desk: ObservableObject {
   @Published var prefs = Preferences()
@@ -145,26 +149,39 @@ struct Event: Decodable {
   @Published var driftAt: Date?
   @Published var advancedOpen = false
   private var playbackStarted: Date?
+  private var beganAtZero = false
   var playbackFPS: Double? { selected?.manualFPS.flatMap(MovieRate.canonical) ?? detected?.fps }
   var settings: AlignmentSettings { prefs.alignment ?? AlignmentSettings() }
   @Published var calendarOpen = false
+  @Published var confirmCalibration = false
   @Published var fixPrompt: FixAdvice?
   var prompted = false
   @Published var correctionOffered = false
   func canAttempt(at now: Date) -> Bool {
-    playing && !moviePaused && !correcting && !projected && busy == "arm" && drift != nil
+    playing && !moviePaused && !correcting && busy == "arm" && drift != nil
       && (!coarseTiming || abs(drift ?? 0) >= 1000)
       && goal.timeIntervalSince(now) > 25 && now.timeIntervalSince(driftAt ?? .distantPast) < 3
   }
   func canCorrect(at now: Date) -> Bool {
-    canAttempt(at: now) && correctionOffered && abs(drift ?? 0) > max(settings.tolerance, seekFloor)
+    canAttempt(at: now) && correctionOffered
+      && abs(drift ?? 0) > max(settings.tolerance, seekFloor)
   }
   func advice(at now: Date) -> FixAdvice {
     guard canAttempt(at: now) else { return .unavailable }
     guard canCorrect(at: now) else { return .avoid }
-    return abs(drift ?? 0) >= 1000 ? .strong : .recommended
+    return !projected && abs(drift ?? 0) >= 1000 ? .strong : .recommended
   }
   var recording = false
+  func rememberDelay(_ delay: Double, beginning: Bool) {
+    let key = prefs.timingKey
+    guard prefs.learnsLead, !key.isEmpty, (0...1000).contains(delay) else { return }
+    let profile: WritableKeyPath<Preferences, [String: [Double]]?> =
+      beginning ? \.beginningDelays : \.startupDelays
+    var timings = prefs[keyPath: profile] ?? [:]
+    timings[key] = Array(((timings[key] ?? []) + [delay]).suffix(15))
+    prefs[keyPath: profile] = timings
+    save()
+  }
   func beginHistory() {
     guard !recording, let cue else { return }
     seekFloor = PlaybackTiming.seekFloor(prefs.history ?? [], device: prefs.name)
@@ -172,7 +189,7 @@ struct Event: Decodable {
     prefs.history?.insert(
       SceneRun(
         label: cue.label, title: cue.title, timestamp: cue.seconds, target: goal,
-        device: prefs.name, lead: prefs.effectiveLead), at: 0)
+        device: prefs.name, lead: scheduledLead), at: 0)
     prefs.history?[0].tolerance = settings.tolerance
     playbackStarted = nil
     prefs.history?[0].fps = playbackFPS
@@ -189,7 +206,8 @@ struct Event: Decodable {
     guard current != .unavailable, current == confirmed else { return }
     guard let pipe, let drift else { return }
     do {
-      try pipe.fileHandleForWriting.write(contentsOf: Data("correct\n".utf8))
+      try pipe.fileHandleForWriting.write(
+        contentsOf: Data((projected ? "correct-estimate\n" : "correct\n").utf8))
       correcting = true
       fixPrompt = nil
       if recording { prefs.history?[0].fixes.append(drift) }
@@ -392,8 +410,12 @@ struct Event: Decodable {
       ?? target
     return local.addingTimeInterval(x.rounded(.towardZero).distance(to: x))
   }
+  var scheduledLead: String {
+    goal.addingTimeInterval(-(cue?.seconds ?? 0)) > Date()
+      ? prefs.beginningLead : prefs.effectiveLead
+  }
   var start: Date {
-    let lead = Double(prefs.effectiveLead) ?? 0
+    let lead = Double(scheduledLead) ?? 0
     return startDate(goal: goal, cue: cue ?? Cue(), lead: abs(lead) <= 3000 ? lead : 0)
   }
   var valid: Bool {
@@ -582,7 +604,13 @@ struct Event: Decodable {
       "duration": cue?.duration ?? 0, "start": start.timeIntervalSince1970,
       "goal": goal.timeIntervalSince1970,
     ]
+    if mode == "calibrate" { payload["full"] = page == .schedule }
     if mode == "arm" {
+      payload["resumeLead"] = (Double(prefs.effectiveLead) ?? 0) / 1000
+      payload["learnStart"] = prefs.learnsLead
+      if prefs.learnsLead {
+        payload["recentStarts"] = Array((prefs.startupDelays?[prefs.timingKey] ?? []).suffix(7))
+      }
       payload["tolerance"] = settings.tolerance
       payload["fps"] = playbackFPS ?? MovieRate.fallback
     }
@@ -759,9 +787,42 @@ struct Event: Decodable {
         fail("Couldn’t verify the calibration.")
         return
       }
-      calibration = Calibration(key: prefs.timingKey, samples: samples, checks: checks, lead: lead)
-      learnDraft = true
-      info = ""
+      guard !stoppingCalibration else { return }
+      let key = prefs.timingKey
+      var result = Calibration(key: key, samples: samples, checks: checks, lead: lead)
+      if page == .schedule {
+        guard let starts = e.beginningSamples, starts.count == 6,
+          let trials = e.beginningChecks, trials.count == 4,
+          let first = PlaybackTiming.lead(starts),
+          (starts + trials + samples + checks).allSatisfy(\.isFinite)
+        else {
+          fail("Couldn’t verify both timings. Previous settings kept.")
+          return
+        }
+        result.beginningSamples = starts
+        result.beginningChecks = trials
+        let prior = prefs
+        var reports = prefs.calibrations ?? [:]
+        var beginnings = prefs.beginningDelays ?? [:]
+        var resumes = prefs.startupDelays ?? [:]
+        reports[key] = result
+        beginnings[key] = starts
+        resumes[key] = samples
+        prefs.calibrations = reports
+        prefs.beginningDelays = beginnings
+        prefs.startupDelays = resumes
+        prefs.manualLeadDevices?.remove(key)
+        guard save() else {
+          prefs = prior
+          return
+        }
+        info =
+          "Saved leads · Start \(ResponseTest.number(first)) ms · Resume \(ResponseTest.number(lead)) ms"
+      } else {
+        learnDraft = true
+        info = ""
+      }
+      calibration = result
     case "latency":
       if let trip = e.roundTrip, let recommendation = e.recommended {
         testResult = ResponseTest(
@@ -816,21 +877,17 @@ struct Event: Decodable {
       drift = e.offset
       driftAt = Date()
       correctionOffered = e.correctable == true
-      if awaitingStartup, !projected, let offset = drift {
+      if awaitingStartup, !projected || e.startupMS != nil, let offset = drift {
         awaitingStartup = false
-        if recording, prefs.learnsLead, !projected, !coarseTiming, e.phase == "Playing",
+        if recording, prefs.learnsLead, !coarseTiming, e.phase == "Playing",
           let began = playbackStarted, Date().timeIntervalSince(began) < 8,
           let run = prefs.history?.first, run.fixes.isEmpty, let lead = Double(run.lead)
         {
-          let delay = lead - Double(offset)
-          let key = prefs.timingKey
-          if !key.isEmpty && (0...1000).contains(delay) {
-            var timings = prefs.startupDelays ?? [:]
-            timings[key] = Array(((timings[key] ?? []) + [delay]).suffix(15))
-            prefs.startupDelays = timings
-            save()
-          }
+          rememberDelay(e.startupMS ?? (lead - Double(offset)), beginning: beganAtZero)
         }
+      }
+      if recording, e.phase == "Playing", !coarseTiming, let restart = e.restartMS {
+        rememberDelay(restart, beginning: false)
       }
       let level = advice(at: Date())
       if fixPrompt != level { fixPrompt = nil }
@@ -844,6 +901,7 @@ struct Event: Decodable {
       verified = timecode(e.position ?? 0)
       info = ""
     case "played":
+      beganAtZero = e.position == 0
       coarseTiming = false
       awaitingStartup = recording
       playing = true

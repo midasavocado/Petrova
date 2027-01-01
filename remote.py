@@ -292,7 +292,7 @@ async def hold_pause(tv):
     await tv.remote_control.pause()
 
 
-async def wait_for_pause(tv, title):
+async def wait_for_pause(tv, title, *, settling=False):
     # A command acknowledgement can precede the player's state update by seconds.
     await tv.remote_control.pause()
     for index in range(40):
@@ -301,7 +301,7 @@ async def wait_for_pause(tv, title):
         rate = tv.metadata.get(Protocol.MRP).psm.playing.metadata_field("playbackRate")
         if state == "Paused" and rate in (None, 0):
             return position
-        if index in (3, 9, 19, 29):
+        if index in (9, 19, 29) or (index == 3 and not settling):
             await hold_pause(tv)
     raise ValueError("Apple TV hasn’t confirmed the pause. Check the player.")
 
@@ -478,9 +478,11 @@ async def prepare(q, position_movie, buffer=5):
         if n is not None:
             if q["mode"] == "arm" and n > 0:
                 emit("syncing")
-            actual = await go_to_scene(
-                tv, title, n, length or q.get("duration"), scheduling=True
-            )
+            actual = await settled_pause(tv, q, n) if n > 0 else None
+            if actual is None or abs(actual - n) > 2:
+                actual = await go_to_scene(
+                    tv, title, n, length or q.get("duration"), scheduling=True
+                )
             check(
                 0 <= actual < q["cue"] and (n > 0 or actual < 1),
                 "Apple TV couldn’t rewind this movie. Check the player.",
@@ -544,20 +546,29 @@ async def monitor(host):
         await asyncio.sleep(2)
 
 
+class MissedWindow(ValueError):
+    pass
+
+
 async def wait_for_time(when):
-    # Follow wall-clock corrections until the last few milliseconds. Bound the
-    # non-yielding part by a monotonic deadline even if the system clock changes.
-    while (left := when - time.time()) > 0.025:
-        await asyncio.sleep(min(5, left - 0.020))
-    deadline = time.monotonic() + (when - time.time())
-    while deadline - time.monotonic() > 0.001:
-        await asyncio.sleep(0)
-    while time.monotonic() < deadline:
-        pass
-    check(
-        -0.00001 <= time.time() - when < 0.25,
-        "Missed the start window. Choose a later time and schedule again.",
-    )
+    # Check the wall clock itself at dispatch. The Mac can adjust it while
+    # the monotonic clock keeps running, even in the last few milliseconds.
+    while (left := when - time.time()) > 0:
+        if left > 0.025:
+            await asyncio.sleep(min(5, left - 0.020))
+        elif left > 0.001:
+            await asyncio.sleep(0)
+        else:
+            # Bound each spin so a clock change never blocks cancellation.
+            stop = time.monotonic() + 0.001
+            while time.time() < when and time.monotonic() < stop:
+                pass
+            if time.time() < when:
+                await asyncio.sleep(0)
+    if left < -0.025:
+        raise MissedWindow(
+            "Missed the start window. Choose a later time and schedule again."
+        )
 
 
 async def measure_replies(tv):
@@ -597,7 +608,14 @@ def calibrated_lead(samples):
 
 async def calibrate(tv, request=None):
     await asyncio.sleep(0.9)
-    title, state, origin, length = await read(tv)
+    full = bool(request and request.get("full"))
+    expected = request["title"] if full else ""
+    duration = request.get("duration") if full else None
+    title, state, origin, length = await read(tv, expected, duration=duration)
+    check(
+        not duration or (length and abs(duration - length) <= 1),
+        "Check the movie edition on Apple TV.",
+    )
     check(
         state == "Paused"
         and origin is not None
@@ -606,43 +624,73 @@ async def calibrate(tv, request=None):
         "Pause a movie on Apple TV first.",
     )
     check(length and length - origin > 60, "Choose a spot with at least a minute left.")
-    starts, checks = [], []
+    source = service(tv)
+    resumes, resume_checks = [], []
+    beginnings, beginning_checks = [], []
     fractional = False
-    lead = 0
-    emit("progress", completed=0, total=10)
+    total = 20 if full else 10
+    emit("progress", completed=0, total=total)
     try:
-        for index in range(10):
-            if index == 6:
-                lead = round(calibrated_lead(starts), 2)
+        for step in range(total):
+            index = step // 2 if full else step
+            beginning = full and step % 2 == 0
+            check(not source or service(tv) == source, "Streaming app changed.")
+            if beginning:
+                await go_to_scene(tv, title, 0, length, scheduling=True)
+            starts, checks = (
+                (beginnings, beginning_checks)
+                if beginning
+                else (resumes, resume_checks)
+            )
+            lead = round(calibrated_lead(starts), 2) if index >= 6 else 0
             await asyncio.sleep(1.8 if index in (0, 3, 6, 9) else 0.6)
-            _, phase, position, _ = await read(tv, title)
+            _, phase, position, runtime = await read(tv, title, duration=length)
             check(
-                phase == "Paused" and position is not None and math.isfinite(position),
+                runtime == length
+                and (not source or service(tv) == source)
+                and phase == "Paused"
+                and position is not None
+                and math.isfinite(position),
                 "Playback changed. Calibration stopped.",
             )
+            if full:
+                check(
+                    0 <= position <= 0.002 if beginning else position > 0.002,
+                    "Apple TV couldn’t confirm the starting position.",
+                )
             target = time.time() + 0.4 + lead / 1000
-            await wait_for_time(target - lead / 1000)
-            sent = time.time()
-            await tv.remote_control.play()
+            sent = await timed_play(tv, target - lead / 1000)
             for _ in range(25):
                 await asyncio.sleep(0.15)
-                _, phase, _, _ = await read(tv, title)
+                _, phase, _, runtime = await read(tv, title, duration=length)
+                check(runtime == length, "Movie changed. Calibration stopped.")
                 field = tv.metadata.get(Protocol.MRP).psm.playing.metadata_field
                 raw, stamp = field("elapsedTime"), field("elapsedTimeTimestamp")
                 if (
                     phase == "Playing"
-                    and field("playbackRate") == 1
                     and stamp
                     and raw is not None
                     and math.isfinite(raw)
                     and math.isfinite(stamp)
                     and stamp + 978307200 >= sent - 0.1
+                    and (
+                        field("playbackRate") == 1
+                        or (
+                            field("playbackRate") == 0
+                            and startup_delay(
+                                {"_playSent": sent, "_playPosition": position},
+                                field,
+                                time.time(),
+                            )
+                            is not None
+                        )
+                    )
                     and time.time() - sent >= 1.5
                 ):
                     break
             else:
                 raise ValueError("This player didn’t provide a fresh playback time.")
-            if index > 0 and not fractional and whole(raw) and whole(position):
+            if step > 0 and not fractional and whole(raw) and whole(position):
                 raise ValueError(
                     "This player reports whole seconds. Millisecond calibration is unavailable."
                 )
@@ -657,12 +705,12 @@ async def calibrate(tv, request=None):
             else:
                 checks.append((target - began) * 1000)
             await wait_for_pause(tv, title)
-            emit("progress", completed=index + 1, total=10)
+            emit("progress", completed=step + 1, total=total)
     finally:
         if request is not None:
             request["_restoring"] = True
         _, _, _, current_length = await read(tv, title)
-        if current_length == length:
+        if current_length == length and (not source or service(tv) == source):
             emit("info", text="Restoring the movie…")
             restored = await go_to_scene(tv, title, origin, length)
             check(
@@ -671,7 +719,14 @@ async def calibrate(tv, request=None):
             )
         else:
             raise ValueError("Movie changed. Calibration stopped.")
-    emit("calibration", samples=starts, checks=checks, recommended=lead)
+    emit(
+        "calibration",
+        samples=resumes,
+        checks=resume_checks,
+        recommended=lead,
+        beginningSamples=beginnings if full else None,
+        beginningChecks=beginning_checks if full else None,
+    )
 
 
 def drift_sample(q, field, state, now, *, precise=False):
@@ -691,7 +746,7 @@ def drift_sample(q, field, state, now, *, precise=False):
         return None
     if state == "Playing" and field("playbackRate") in (0, 1):
         # Some players publish a valid time anchor but leave rate at zero.
-        # The monitor marks this 1x extrapolation as display-only.
+        # The monitor marks this 1x extrapolation as requiring manual confirmation.
         elapsed += age
     elif state != "Paused":
         return None
@@ -786,6 +841,169 @@ class PlaybackClock:
             self.retry = asyncio.get_running_loop().time() + 5
             self.last = None
             return field
+
+
+def startup_delay(q, field, now):
+    """Use only a new, advancing fractional anchor following our own Play."""
+    sent, position = q.get("_playSent"), q.get("_playPosition")
+    stamp, raw = field("elapsedTimeTimestamp"), field("elapsedTime")
+    if sent is None or position is None or not stamp or raw is None or whole(raw):
+        return None
+    observed = stamp + 978307200
+    advance = raw - position
+    delay = observed - sent - advance
+    if (
+        0 < now - sent < 8
+        and sent < observed <= now + 0.1
+        and 0.05 <= advance <= now - sent + 0.1
+        and 0 <= delay <= 1
+    ):
+        return delay
+    return None
+
+
+async def verify_start(tv, q, position):
+    """Use the final control session's paused position, even after a reconnect."""
+    when = q["start"] + position
+    if not q.get("_service"):
+        return position, when
+    await asyncio.sleep(max(0, when - time.time() - 0.4))
+    _, phase, current, length = await read(tv, q["title"], duration=q.get("duration"))
+    check(service(tv) == q["_service"], "Streaming app changed.")
+    check(
+        not length or not q.get("duration") or abs(length - q["duration"]) <= 1,
+        "Movie edition changed.",
+    )
+    if (
+        phase != "Paused"
+        or current is None
+        or not math.isfinite(current)
+        or abs(current - position) > 2
+    ):
+        raise MissedWindow("Apple TV moved. Schedule again.")
+    if current != position:
+        when = q["start"] + current
+        if when <= time.time() or current < 0 or current >= q["cue"]:
+            raise MissedWindow("Apple TV moved. Schedule again.")
+        emit("plan", position=current, when=when)
+    return current, when
+
+
+async def timed_play(tv, when):
+    await wait_for_time(when)
+    sent = time.time()
+    async with asyncio.timeout(4):
+        await tv.remote_control.play()
+    return sent
+
+
+async def settled_pause(tv, q, target):
+    """Let a seek land before stopping the player, then use its actual position."""
+    title = q["title"]
+    clock = tv.metadata.get(Protocol.MRP).psm
+    stamp = clock.playing.metadata_field("elapsedTimeTimestamp")
+    await tv.remote_control.set_position(target)
+    for _ in range(45):
+        await asyncio.sleep(0.06)
+        _, phase, _, length = await read(tv, title, duration=q.get("duration"))
+        check(
+            not length or not q.get("duration") or abs(length - q["duration"]) <= 1,
+            "Movie edition changed.",
+        )
+        check(
+            not q.get("_service") or q["_service"] == service(tv),
+            "Streaming app changed.",
+        )
+        field = clock.playing.metadata_field
+        raw = field("elapsedTime")
+        if (
+            raw is not None
+            and abs(raw - target) <= 2
+            and (field("elapsedTimeTimestamp") != stamp or phase == "Paused")
+        ):
+            break
+    # A rapid pause can retain the preceding Playing timestamp even when
+    # the state has switched to Paused. Let playback advance past that anchor.
+    moving_stamp = field("elapsedTimeTimestamp") if phase == "Playing" else None
+    if moving_stamp:
+        await asyncio.sleep(0.65)
+    actual = await wait_for_pause(tv, title, settling=True)
+    check(actual is not None and math.isfinite(actual), "Check the pause on Apple TV.")
+    await asyncio.sleep(0.35)
+    _, phase, confirmed, _ = await read(tv, title, duration=q.get("duration"))
+    if phase != "Paused" or confirmed is None or abs(confirmed - actual) > 0.005:
+        return await pause_preview(tv, title, target, True, step=True)
+    if moving_stamp and not whole(raw) and confirmed == raw:
+        # The status changed but the player still exposes its pre-pause time.
+        return None
+    return confirmed
+
+
+async def timed_fix(tv, q):
+    """Re-cue against the wall clock using the player's confirmed paused time."""
+    title = q["title"]
+    goal = q["goal"]
+    zero = goal - q["cue"]
+    lead = q.get("_liveLead", q.get("resumeLead", zero - q["start"]))
+    check(math.isfinite(lead) and abs(lead) <= 3.001, "Check the playback lead.")
+
+    async def inspect():
+        _, phase, position, length = await read(tv, title, duration=q.get("duration"))
+        check(
+            not q.get("_service") or service(tv) == q["_service"],
+            "Streaming app changed.",
+        )
+        check(
+            not length or not q.get("duration") or abs(length - q["duration"]) <= 1,
+            "Movie edition changed.",
+        )
+        return phase, position
+
+    phase, _ = await inspect()
+    now = time.time()
+    check(
+        phase == "Playing" and goal - now > 25 and now >= zero, "Waiting for playback."
+    )
+    field = tv.metadata.get(Protocol.MRP).psm.playing.metadata_field
+    reading = drift_sample(q, field, phase, now, precise=True)
+    check(reading is not None, "Waiting for playback timing.")
+    for buffer in (3, 6):
+        now = time.time()
+        if buffer == 3 and 1.2 <= reading[0] / 1000 - lead <= 4:
+            paused = await wait_for_pause(tv, title)
+        else:
+            target = math.ceil(now - zero + lead + buffer)
+            check(0 <= target < q["cue"], "Too close to the scene to adjust.")
+            paused = await settled_pause(tv, q, target)
+            if paused is None:
+                await inspect()
+                continue
+        check(
+            paused is not None and math.isfinite(paused) and 0 <= paused < q["cue"],
+            "Check the pause on Apple TV.",
+        )
+        when = zero + paused - lead
+        if when < time.time() + 0.15 or when > time.time() + buffer + 3:
+            await inspect()
+            continue
+        check(when < goal, "Too close to the scene to adjust.")
+        try:
+            await wait_for_time(when - 0.1)
+        except MissedWindow:
+            continue
+        phase, current = await inspect()
+        check(
+            phase == "Paused" and current is not None and abs(current - paused) < 0.005,
+            "Playback changed. Check Apple TV.",
+        )
+        try:
+            q["_playSent"] = await timed_play(tv, zero + current - lead)
+        except MissedWindow:
+            continue
+        q["_playPosition"] = current
+        q["_restart"] = True
+        return
+    raise ValueError("Apple TV missed the restart. Check the paused movie.")
 
 
 async def correct_live(tv, q):
@@ -891,7 +1109,7 @@ async def correct_live(tv, q):
     raise ValueError("Couldn’t verify the adjustment. Monitoring continues.")
 
 
-async def track_playback(q):
+async def track_playback(q, tv=None):
     goal = q["goal"]
     sent = q.get("_playSent")
     candidate = None
@@ -901,14 +1119,17 @@ async def track_playback(q):
     frame_ms = 1000 / q.get("fps", 24000 / 1001) + 0.0005
     if goal <= time.time():
         return
-    tv = None
+    owns_connection = tv is None
     streak = 0
     previous = None
     try:
-        tv = await asyncio.wait_for(
-            connect(q["host"], Protocol.AirPlay, q.get("identifier"), allow_pair=False),
-            12,
-        )
+        if owns_connection:
+            tv = await asyncio.wait_for(
+                connect(
+                    q["host"], Protocol.AirPlay, q.get("identifier"), allow_pair=False
+                ),
+                12,
+            )
         link = PlaybackLink()
         tv.listener = link
         last_remaining = None
@@ -939,6 +1160,14 @@ async def track_playback(q):
                 ):
                     field = tv.metadata.get(Protocol.MRP).psm.playing.metadata_field
                     phase = player.device_state.name
+                    # The existing session may still cache the pre-Play pause.
+                    if (
+                        phase == "Paused"
+                        and "_playPosition" in q
+                        and time.time() - q["_playSent"] < 1.5
+                    ):
+                        await asyncio.sleep(0.1)
+                        continue
                     waiting = (
                         "Waiting for the player clock…"
                         if phase == "Playing"
@@ -957,16 +1186,28 @@ async def track_playback(q):
                         fractional = fractional or not whole(field("elapsedTime"))
                         ms, age = reading
                         estimated = field("playbackRate") == 0
-                        if (
-                            not estimated
-                            or time.time() - age >= q.get("_playSent", 0) - 0.1
-                        ):
+                        if time.time() - age >= q.get("_playSent", 0) - 0.1:
                             sample = round(ms)
             except BreakDetected as error:
                 emit("interrupted", text=str(error))
                 return
             except (AttributeError, TypeError, ValueError, TimeoutError):
                 pass
+            measurement = {}
+            if sample is not None and "_playPosition" in q:
+                startup = startup_delay(q, field, time.time())
+                if startup is not None:
+                    origin = q.pop("_playPosition")
+                    key = "restartMS" if q.pop("_restart", False) else "startupMS"
+                    measurement[key] = startup * 1000
+                    if origin > 0 and q.get("learnStart"):
+                        starts = q.setdefault(
+                            "_sessionStarts", list(q.get("recentStarts", []))
+                        )
+                        starts.append(startup * 1000)
+                        del starts[:-7]
+                        if len(starts) >= 3:
+                            q["_liveLead"] = statistics.median(starts) / 1000
             coarse = sample is not None and not fractional
             q["_coarse"] = coarse
             threshold = 1000 if coarse else frame_ms
@@ -1001,8 +1242,7 @@ async def track_playback(q):
                     check(
                         sample is not None
                         and player.device_state.name == "Playing"
-                        and not estimated
-                        and age <= 30,
+                        and (manual == "estimate" or (not estimated and age <= 30)),
                         "No fresh playback reading. Monitoring continues.",
                     )
                     plan = q
@@ -1013,7 +1253,11 @@ async def track_playback(q):
                             "_seekDelays": q.setdefault("_seekDelays", []),
                         }
                     plan["_clock"] = clock
-                    await asyncio.wait_for(correct_live(tv, plan), 8)
+                    if manual:
+                        await asyncio.wait_for(timed_fix(tv, plan), 20)
+                        clock = PlaybackClock()
+                    else:
+                        await asyncio.wait_for(correct_live(tv, plan), 8)
                     emit("corrected")
                 except BreakDetected as error:
                     emit("interrupted", text=str(error))
@@ -1049,11 +1293,12 @@ async def track_playback(q):
                 last_remaining = None
             if arrival is not None:
                 break
-            if (
-                sample is not None
-                and not estimated
-                and age <= 30
-                and abs(sample) > q.get("tolerance", 20)
+            # A recommendation is a manual choice. Projected samples can
+            # qualify here, but never trigger the automatic seek above.
+            if sample is not None and (
+                abs(sample) >= 1000
+                if coarse
+                else abs(sample) > max(frame_ms, q.get("tolerance", 20))
             ):
                 streak = (
                     streak + 1 if previous is not None and previous * sample > 0 else 1
@@ -1067,6 +1312,7 @@ async def track_playback(q):
                 phase=phase,
                 projected=estimated or age > 30,
                 coarse=coarse,
+                **measurement,
                 text=waiting
                 if sample is None and phase != "Paused"
                 else "Estimated at normal speed"
@@ -1089,7 +1335,7 @@ async def track_playback(q):
             "Playback monitoring disconnected. Check the movie on Apple TV."
         )
     finally:
-        if tv is not None:
+        if owns_connection and tv is not None:
             tv.close()
     emit(
         "info",
@@ -1368,17 +1614,31 @@ async def run(q):
         if when > time.time():
             emit("plan", position=x, when=when)
         if when - time.time() > 30:
-            await wait_for_time(when - 15)
-            y = await prepare(q, True)
-            when = q["start"] + y
-            emit("plan", position=y, when=when)
+            try:
+                await wait_for_time(when - 15)
+            except MissedWindow:
+                # The preflight can run late. Re-read the actual player now.
+                pass
+            x = await prepare(q, True)
+            when = q["start"] + x
+            emit("plan", position=x, when=when)
     if mode == "connect":
         # Pair the playback clock before saving the control connection.
         clock_tv = await connect(
             host, Protocol.AirPlay, q.get("identifier"), announce=False
         )
         clock_tv.close()
-    tv = await connect(host, expected=q.get("identifier"))
+    try:
+        tv = await connect(host, expected=q.get("identifier"))
+    except (ProtocolError, TimeoutError) as error:
+        # Retry only the handshake. A timed-out Play may already have run.
+        if mode != "arm" or not (
+            isinstance(error, TimeoutError) or isinstance(error.__cause__, TimeoutError)
+        ):
+            raise
+        emit("info", text="Reconnecting to Apple TV…")
+        await asyncio.sleep(0.5)
+        tv = await connect(host, expected=q.get("identifier"), allow_pair=False)
     try:
         if mode == "connect":
             return
@@ -1388,31 +1648,42 @@ async def run(q):
         elif mode == "test":
             await measure_replies(tv)
         elif mode in ("arm", "demo"):
-            if mode != "demo" and when <= time.time():
-                # A slow seek or connection consumed the window. Retry once.
+            try:
+                if mode != "demo":
+                    if when <= time.time():
+                        raise MissedWindow("Start time passed.")
+                    x, when = await verify_start(tv, q, x)
+                start = await timed_play(tv, when)
+            except MissedWindow:
+                if mode == "demo":
+                    raise
+                # Re-cue once if the timer or connection missed the deadline.
+                tv.close()
                 x = await prepare(q, True, buffer=8)
+                tv = await connect(host, expected=q.get("identifier"), allow_pair=False)
                 when = q["start"] + x
                 check(
                     when > time.time(),
                     "Apple TV took too long to sync. Try a later scene time.",
                 )
                 emit("plan", position=x, when=when)
-            await wait_for_time(when)
-            start = time.time()
-            await asyncio.wait_for(tv.remote_control.play(), 4)
+                x, when = await verify_start(tv, q, x)
+                start = await timed_play(tv, when)
             emit(
                 "played",
+                position=x,
                 text=f"Play sent {(start - when) * 1000:+.2f} ms from plan · reply {(time.time() - start) * 1000:.1f} ms",
             )
             if mode == "demo":
                 await asyncio.sleep(8)
                 await tv.remote_control.pause()
                 emit("info", text="Rehearsal complete. Movie paused.")
+            else:
+                q["_playSent"] = start
+                q["_playPosition"] = x
+                await track_playback(q, tv)
     finally:
         tv.close()
-    if mode == "arm":
-        q["_playSent"] = start
-        await track_playback(q)
 
 
 async def main():
@@ -1438,12 +1709,16 @@ async def main():
                 cancel_once()
             elif q["mode"] == "calibrate" and b"cancel" in data.splitlines():
                 cancel_once()
+            elif q["mode"] == "arm" and b"correct-estimate" in data.splitlines():
+                q["_correct"] = "estimate"
             elif q["mode"] == "arm" and b"correct" in data.splitlines():
                 q["_correct"] = True
 
         loop.add_reader(sys.stdin.fileno(), command)
     try:
         timeout = None if q["mode"] in ("auto", "watch") else 130
+        if q["mode"] == "calibrate" and q.get("full"):
+            timeout = 300
         if q["mode"] == "connect":
             timeout = 230
         if q["mode"] == "arm":

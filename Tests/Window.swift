@@ -49,15 +49,31 @@ import SwiftUI
         window.setContentSize(size)
         if screen == 6 {
           d.playing = true
+          d.selectMinute(nextMinute(after: Date().addingTimeInterval(60)))
+          d.projected = pass.isMultiple(of: 2)
+          d.correctionOffered = pass > 4
           for n in 0..<15 {
             d.drift = pass * 15 + n
             d.driftAt = Date()
+            precondition(d.canAttempt(at: Date()))
+            precondition(
+              d.advice(at: Date()).label == (pass > 4 ? "Recommended" : "Not recommended"))
             d.network = "Network \(n) ms"
             settle(0.01)
           }
         }
       }
     }
+    d.home()
+    d.show(c)
+    d.busy = "calibrate"
+    for n in [0, 1, 12, 19, 20] {
+      d.completed = n
+      settle(0.06)
+      precondition(host.fittingSize.width == 510 && host.fittingSize.height >= 100)
+    }
+    d.handle(Event(event: "done"), "calibrate")
+    precondition(d.info == "Calibration canceled." && !d.locked)
     precondition(sizes.count >= 4)
     print("80 page transitions, 150 timer updates, measured heights", sizes.sorted())
   }
